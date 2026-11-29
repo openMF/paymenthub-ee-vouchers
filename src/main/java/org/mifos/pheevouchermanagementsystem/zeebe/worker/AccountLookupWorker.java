@@ -16,6 +16,7 @@ import static org.mifos.pheevouchermanagementsystem.zeebe.worker.Worker.ACCOUNT_
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.zeebe.client.ZeebeClient;
+import java.time.Duration;
 import java.util.Map;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
@@ -56,6 +57,7 @@ public class AccountLookupWorker extends BaseWorker {
     @Value("${defaultPaymentModality}")
     private String paymentModality;
     private static final Logger logger = LoggerFactory.getLogger(AccountLookupWorker.class);
+    private static final Duration LOOKUP_RETRY_BACKOFF = Duration.ofSeconds(5);
 
     @Override
     public void setup() {
@@ -80,9 +82,24 @@ public class AccountLookupWorker extends BaseWorker {
             exchange.setProperty(PAYMENT_MODALITY, paymentModality);
             producerTemplate.send("direct:send-account-lookup", exchange);
 
-            existingVariables.put("statusCode", exchange.getIn().getHeader("CamelHttpResponseCode"));
+            Object status = exchange.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE);
+            existingVariables.put("statusCode", status);
 
-            if (exchange.getIn().getHeader("CamelHttpResponseCode").toString().equals("200")) {
+            // account-mapper didn't take the request (a non-2xx, or unreachable): no callback will come, so the flow
+            // would wait for an account-lookup message for ever. Fail the job instead: Zeebe retries it, then raises
+            // an incident that says why.
+            if (!AccountLookupResults.accepted(status)) {
+                Exception failure = exchange.getException() != null ? exchange.getException()
+                        : exchange.getProperty(Exchange.EXCEPTION_CAUGHT, Exception.class);
+                String reason = "account-mapper didn't accept the account lookup (HTTP " + status + ")"
+                        + (failure == null ? "" : ": " + failure.getClass().getSimpleName());
+                logger.error("{} for job {}, {} retries left", reason, job.getKey(), Math.max(job.getRetries() - 1, 0));
+                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).retryBackoff(LOOKUP_RETRY_BACKOFF)
+                        .errorMessage(reason).send().join();
+                return;
+            }
+
+            if ("200".equals(String.valueOf(status))) {
                 AccountLookupResponseDTO accountLookupResponseDTO = null;
 
                 String response = exchange.getIn().getBody(String.class);

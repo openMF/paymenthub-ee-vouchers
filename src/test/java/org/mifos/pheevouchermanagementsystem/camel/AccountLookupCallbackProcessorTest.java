@@ -75,4 +75,33 @@ class AccountLookupCallbackProcessorTest {
 
         verify(zeebe, never()).newPublishMessageCommand();
     }
+
+    @Test
+    void aPayeeTheValidatorRejectedIsFailedEvenWithItsModalities() throws Exception {
+        Map<String, Object> variables = publish("{\"requestId\":\"r-3\",\"payeeIdentity\":\"0495822412\",\"paymentModalityList\":"
+                + "[{\"paymentModality\":\"01\",\"financialAddress\":\"0495822412\",\"bankingInstitutionCode\":\"bluebank\"}],\"isValidated\":false}",
+                "r-3");
+
+        assertThat(variables).containsEntry("accountLookupFailed", true).doesNotContainKey("payeePartyId");
+    }
+
+    @Test
+    void aCallbackThatCannotBeCorrelatedIsRejected() throws Exception {
+        ReflectionTestUtils.setField(processor, "zeebeClient", zeebe);
+        ReflectionTestUtils.setField(processor, "objectMapper", new ObjectMapper());
+        Exchange unreadable = new DefaultExchange(new DefaultCamelContext());
+        unreadable.getIn().setBody("not json");
+        Exchange noRequestId = new DefaultExchange(new DefaultCamelContext());
+        noRequestId.getIn().setBody("{\"payeeIdentity\":\"x\",\"paymentModalityList\":[]}");
+        Exchange good = new DefaultExchange(new DefaultCamelContext());
+        good.getIn().setBody("{\"requestId\":\"r-4\",\"paymentModalityList\":[],\"isValidated\":false}");
+
+        processor.process(unreadable);
+        processor.process(noRequestId);
+        processor.process(good);
+
+        assertThat(unreadable.getProperty(AccountLookupCallbackProcessor.REJECTED)).isEqualTo(true);
+        assertThat(noRequestId.getProperty(AccountLookupCallbackProcessor.REJECTED)).isEqualTo(true);
+        assertThat(good.getProperty(AccountLookupCallbackProcessor.REJECTED)).isNull();
+    }
 }

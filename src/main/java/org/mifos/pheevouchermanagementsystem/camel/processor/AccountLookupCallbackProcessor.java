@@ -22,6 +22,9 @@ public class AccountLookupCallbackProcessor implements Processor {
 
     private final Logger logger = LoggerFactory.getLogger(this.getClass());
 
+    /** Set when the callback can't be correlated: the route answers 400, so the sender sees it was rejected. */
+    public static final String REJECTED = "accountLookupCallbackRejected";
+
     @Autowired(required = false)
     private ZeebeClient zeebeClient;
     @Autowired
@@ -36,10 +39,12 @@ public class AccountLookupCallbackProcessor implements Processor {
         } catch (IOException e) {
             // nothing to correlate it on: publishing with a null key went nowhere anyway
             logger.error("Account lookup callback that can't be read: {}", e.getClass().getSimpleName());
+            exchange.setProperty(REJECTED, true);
             return;
         }
         if (accountLookupResponseDTO.getRequestId() == null) {
             logger.error("Account lookup callback without a requestId");
+            exchange.setProperty(REJECTED, true);
             return;
         }
         exchange.setProperty(CACHED_TRANSACTION_ID, accountLookupResponseDTO.getRequestId());

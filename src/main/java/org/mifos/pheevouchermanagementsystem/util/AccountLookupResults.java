@@ -21,6 +21,22 @@ public final class AccountLookupResults {
 
     private AccountLookupResults() {}
 
+    /**
+     * Whether account-mapper took the lookup request: any 2xx (it answers 202 and calls back). Anything else, or no
+     * status at all (it couldn't be reached), means no callback will come.
+     */
+    public static boolean accepted(Object httpStatus) {
+        if (httpStatus == null) {
+            return false;
+        }
+        try {
+            int status = Integer.parseInt(httpStatus.toString().trim());
+            return status >= 200 && status < 300;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     public static boolean failed(AccountLookupResponseDTO response) {
         List<PaymentModalityDTO> modalities = response.getPaymentModalityList();
         return modalities == null || modalities.isEmpty() || Boolean.FALSE.equals(response.getIsValidated());
