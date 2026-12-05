@@ -18,5 +18,7 @@ public class AccountLookupResponseDTO implements Serializable {
     private String requestId;
     private String payeeIdentity;
     private List<PaymentModalityDTO> paymentModalityList;
+    /** False when account-mapper couldn't find or validate the payee (with an empty modality list). */
+    private Boolean isValidated;
 
 }

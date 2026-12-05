@@ -22,8 +22,10 @@ public class AccountLookupRoute extends BaseRouteBuilder {
     public void configure() throws Exception {
 
         from("rest:PUT:/accountLookup/Callback").log(LoggingLevel.DEBUG, "######## -> ACCOUNT LOOKUP CALLBACK")
-                .process(accountLookupCallbackProcessor).setBody(constant("Received")).setHeader(Exchange.HTTP_RESPONSE_CODE, constant(200))
-                .end();
+                .process(accountLookupCallbackProcessor).choice()
+                .when(exchangeProperty(AccountLookupCallbackProcessor.REJECTED).isEqualTo(true)).setBody(constant("Rejected"))
+                .setHeader(Exchange.HTTP_RESPONSE_CODE, constant(400)).otherwise().setBody(constant("Received"))
+                .setHeader(Exchange.HTTP_RESPONSE_CODE, constant(200)).end();
 
         from("direct:send-account-lookup").id("account-lookup").process(exchange -> {
             String callbackUrl = exchange.getProperty(CALLBACK, String.class);
