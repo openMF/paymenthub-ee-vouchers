@@ -5,13 +5,10 @@ import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeMessages.BATCH_AU
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.zeebe.client.ZeebeClient;
-import java.io.IOException;
 import java.time.Duration;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.mifos.pheevouchermanagementsystem.api.definition.BatchAuthorizationCallbackApi;
-import org.mifos.pheevouchermanagementsystem.data.AuthorizationResponse;
+import org.mifos.pheevouchermanagementsystem.zeebe.worker.BatchAuthorization;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,21 +29,17 @@ public class BatchAuthorizationCallbackApiController implements BatchAuthorizati
     @Override
     public ResponseEntity<Object> accountLookupCallback(String response)
             throws ExecutionException, InterruptedException, JsonProcessingException {
-        Map<String, Object> variables = new HashMap<>();
-        AuthorizationResponse authorizationResponse = new AuthorizationResponse();
-        String transactionId = null;
+        BatchAuthorization.Callback callback;
         try {
-            authorizationResponse = objectMapper.readValue(response, AuthorizationResponse.class);
-            transactionId = authorizationResponse.getClientCorrelationId();
-            variables.put("status", authorizationResponse.getStatus());
-
-        } catch (IOException e) {
-            logger.error(e.getMessage());
+            callback = BatchAuthorization.readCallback(response, objectMapper);
+        } catch (BatchAuthorization.InvalidCallbackException e) {
+            // it used to publish with a null correlation key, which failed as a 500
+            logger.warn("Batch authorization callback refused: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(e.getMessage());
         }
         if (zeebeClient != null) {
-
-            zeebeClient.newPublishMessageCommand().messageName(BATCH_AUTHORIZATION).correlationKey(transactionId)
-                    .timeToLive(Duration.ofMillis(50000)).variables(variables).send().join();
+            zeebeClient.newPublishMessageCommand().messageName(BATCH_AUTHORIZATION).correlationKey(callback.correlationId())
+                    .timeToLive(Duration.ofMillis(50000)).variables(callback.variables()).send().join();
         }
         return ResponseEntity.status(HttpStatus.OK).body("Accepted");
     }

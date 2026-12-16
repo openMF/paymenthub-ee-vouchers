@@ -22,8 +22,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
- * PHEE-510: account-mapper answers a payee it can't find with an empty modality list; vouchers read get(0),
- * threw, and published nothing, so the voucher flow waited.
+ * PHEE-510: account-mapper answers a payee it can't find with an empty modality list; vouchers read get(0), threw, and
+ * published nothing, so the voucher flow waited.
  */
 class AccountLookupCallbackProcessorTest {
 
