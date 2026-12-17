@@ -1,0 +1,146 @@
+package org.mifos.pheevouchermanagementsystem.zeebe.worker;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.CACHED_TRANSACTION_ID;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.sun.net.httpserver.HttpServer;
+import io.camunda.zeebe.client.ZeebeClient;
+import io.camunda.zeebe.client.api.response.ActivatedJob;
+import io.camunda.zeebe.client.api.worker.JobClient;
+import io.camunda.zeebe.client.api.worker.JobHandler;
+import java.net.InetSocketAddress;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.mifos.pheevouchermanagementsystem.config.PayerProperties;
+import org.mifos.pheevouchermanagementsystem.config.VoucherProperties;
+import org.mifos.pheevouchermanagementsystem.config.ZeebeProperties;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
+
+/**
+ * PHEE-410, the worker itself: what it does with the job when there is no authorizer, no batchId, a refused request or
+ * no connection, and the endpoint a batch's request goes to. Zeebe is a mock; the authorizer is a local HTTP server.
+ */
+class BatchAuthorizationWorkerTest {
+
+    private static final long KEY = 7L;
+
+    private final JobClient client = mock(JobClient.class, RETURNS_DEEP_STUBS);
+    private HttpServer authorizer;
+
+    @AfterEach
+    void stop() {
+        if (authorizer != null) {
+            authorizer.stop(0);
+        }
+    }
+
+    /** The worker's job handler, as setup() registers it, with {@code hostname} as the authorizer. */
+    private static JobHandler handler(String hostname) {
+        ZeebeClient zeebe = mock(ZeebeClient.class, RETURNS_DEEP_STUBS);
+        BatchAuthorizationWorker worker = new BatchAuthorizationWorker();
+        ReflectionTestUtils.setField(worker, "zeebeClient", zeebe);
+        ReflectionTestUtils.setField(worker, "zeebeProperties",
+                new ZeebeProperties(new ZeebeProperties.Broker("zeebe:26500"), new ZeebeProperties.Client(1, 10, 1)));
+        ReflectionTestUtils.setField(worker, "mockSchemaHostname", hostname);
+        ReflectionTestUtils.setField(worker, "batchAuthEndpoint", "/batches/");
+        ReflectionTestUtils.setField(worker, "voucherProperties", new VoucherProperties("http://vouchers"));
+        ReflectionTestUtils.setField(worker, "payerProperties", new PayerProperties("greenbank", "111", "MSISDN"));
+        worker.setup();
+        ArgumentCaptor<JobHandler> handler = ArgumentCaptor.forClass(JobHandler.class);
+        verify(zeebe.newWorker().jobType(Worker.BATCH_AUTH.getValue())).handler(handler.capture());
+        return handler.getValue();
+    }
+
+    private static ActivatedJob job(String batchId) {
+        ActivatedJob job = mock(ActivatedJob.class);
+        when(job.getKey()).thenReturn(KEY);
+        when(job.getRetries()).thenReturn(3);
+        Map<String, Object> variables = new HashMap<>(Map.of("totalAmount", "250.75", "currency", "USD"));
+        if (batchId != null) {
+            variables.put("batchId", batchId);
+        }
+        when(job.getVariablesAsMap()).thenReturn(variables);
+        return job;
+    }
+
+    /** A local authorizer answering {@code status}; the path it was asked for goes to {@code path}. */
+    private String authorizerAnswering(int status, AtomicReference<String> path) throws Exception {
+        authorizer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        authorizer.createContext("/", exchange -> {
+            path.set(exchange.getRequestURI().getRawPath());
+            exchange.getRequestBody().readAllBytes();
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        authorizer.start();
+        return "http://127.0.0.1:" + authorizer.getAddress().getPort();
+    }
+
+    @Test
+    void withNoAuthorizerConfiguredTheJobRaisesAnIncident() throws Exception {
+        handler("").handle(client, job("B1"));
+
+        verify(client.newFailCommand(KEY)).retries(0);
+        verify(client.newFailCommand(KEY).retries(0)).errorMessage(contains("No batch authorizer is configured"));
+        verify(client, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void aJobWithNoBatchIdRaisesAnIncident_andNothingIsSent() throws Exception {
+        AtomicReference<String> path = new AtomicReference<>();
+        String hostname = authorizerAnswering(202, path);
+
+        handler(hostname).handle(client, job(null));
+
+        verify(client.newFailCommand(KEY).retries(0)).errorMessage("The job has no batchId variable");
+        assertThat(path.get()).as("no request reached the authorizer").isNull();
+    }
+
+    @Test
+    void aRefusedRequestFailsTheJobWithOneFewerRetryAndABackoff() throws Exception {
+        String hostname = authorizerAnswering(500, new AtomicReference<>());
+
+        handler(hostname).handle(client, job("B1"));
+
+        verify(client.newFailCommand(KEY)).retries(2);
+        verify(client.newFailCommand(KEY).retries(2)).retryBackoff(Duration.ofSeconds(10));
+        verify(client, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void noConnectionFailsTheJobWithOneFewerRetryAndABackoff() throws Exception {
+        // a port nothing listens on
+        handler("http://127.0.0.1:1").handle(client, job("B1"));
+
+        verify(client.newFailCommand(KEY)).retries(2);
+        verify(client.newFailCommand(KEY).retries(2)).retryBackoff(Duration.ofSeconds(10));
+        verify(client, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void anAcceptedRequestCompletesTheJob_andWentToItsOwnBatchsEndpoint() throws Exception {
+        AtomicReference<String> path = new AtomicReference<>();
+        String hostname = authorizerAnswering(202, path);
+        JobHandler handler = handler(hostname);
+
+        handler.handle(client, job("B1"));
+        assertThat(path.get()).isEqualTo("/batches/B1");
+        handler.handle(client, job("B2"));
+        assertThat(path.get()).isEqualTo("/batches/B2");
+
+        verify(client.newCompleteCommand(KEY), org.mockito.Mockito.times(2)).variables(Map.of(CACHED_TRANSACTION_ID, KEY));
+        verify(client, never()).newFailCommand(anyLong());
+    }
+}

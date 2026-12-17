@@ -80,7 +80,9 @@ public class BatchAuthorizationWorker extends BaseWorker {
             try {
                 status = RestAssured.given(requestSpec).baseUri(mockSchemaHostname).body(authorizationRequest).when()
                         .post(BatchAuthorization.endpointFor(batchAuthEndpoint, batchId)).andReturn().statusCode();
-            } catch (RuntimeException e) {
+            } catch (Exception e) {
+                // RestAssured throws a refused connection (ConnectException) without declaring it: caught too, so it
+                // gets the backoff, not Zeebe's default fail with none
                 logger.warn("Batch {}: the authorization request failed: {}", batchId, e.getMessage());
                 client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).retryBackoff(RETRY_BACKOFF)
                         .errorMessage("Authorization request failed: " + e.getMessage()).send().join();
