@@ -22,6 +22,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class BatchAuthorizationWorker extends BaseWorker {
 
+    // between attempts, so the retries don't all land while the authorizer restarts (review)
+    private static final java.time.Duration RETRY_BACKOFF = java.time.Duration.ofSeconds(10);
+
     @Autowired
     private ZeebeClient zeebeClient;
     @Autowired
@@ -53,7 +56,13 @@ public class BatchAuthorizationWorker extends BaseWorker {
                 return;
             }
             Map<String, Object> existingVariables = job.getVariablesAsMap();
-            String batchId = String.valueOf(existingVariables.get("batchId"));
+            Object batchIdVariable = existingVariables.get("batchId");
+            if (batchIdVariable == null || String.valueOf(batchIdVariable).isBlank()) {
+                // String.valueOf(null) was "null", and the request went to /batches/null (review)
+                client.newFailCommand(job.getKey()).retries(0).errorMessage("The job has no batchId variable").send().join();
+                return;
+            }
+            String batchId = String.valueOf(batchIdVariable);
             RequestSpecification requestSpec = new RequestSpecBuilder().build();
             requestSpec.relaxedHTTPSValidation();
             requestSpec.header("X-Client-Correlation-ID", job.getKey());
@@ -73,14 +82,14 @@ public class BatchAuthorizationWorker extends BaseWorker {
                         .post(BatchAuthorization.endpointFor(batchAuthEndpoint, batchId)).andReturn().statusCode();
             } catch (RuntimeException e) {
                 logger.warn("Batch {}: the authorization request failed: {}", batchId, e.getMessage());
-                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0))
+                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).retryBackoff(RETRY_BACKOFF)
                         .errorMessage("Authorization request failed: " + e.getMessage()).send().join();
                 return;
             }
             if (!BatchAuthorization.accepted(status)) {
                 // it was treated as sent, and the workflow waited for a decision that never came
                 logger.warn("Batch {}: the authorizer refused the request with HTTP {}", batchId, status);
-                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0))
+                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).retryBackoff(RETRY_BACKOFF)
                         .errorMessage("The authorizer refused the request with HTTP " + status).send().join();
                 return;
             }
