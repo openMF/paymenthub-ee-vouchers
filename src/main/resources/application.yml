@@ -59,7 +59,9 @@ operations:
     transfers: "/api/v1/transfers?size=1&page=0"
 
 mock_schema:
-  hostname: "http://mockpaymentschema.sandbox.fynarfin.io"
+  # The batch authorizer: the payer bank's getAuthorization stand-in (mock-payment-schema). No default: the
+  # old one (mockpaymentschema.sandbox.fynarfin.io) is gone. Unset, call-batch-authorization raises an incident.
+  hostname: ""
   endpoints:
     batch_auth: "/batches/"
 
