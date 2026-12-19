@@ -37,7 +37,7 @@ class AccountLookupResultsTest {
     @Test
     void aFoundPayeeNamesThePayeesBank() {
         AccountLookupResponseDTO found = new AccountLookupResponseDTO("1", "payee",
-                List.of(new PaymentModalityDTO("1", "254700000001", "greenbank")), true);
+                List.of(new PaymentModalityDTO("01", "254700000001", "greenbank")), true);
         Map<String, Object> variables = AccountLookupResults.variables(found);
         assertThat(variables).containsEntry("partyLookupFspId", "greenbank").containsEntry("accountLookupFailed", false)
                 .containsEntry("payeePartyIdType", "MSISDN").containsEntry("payeePartyId", "254700000001");
@@ -48,5 +48,16 @@ class AccountLookupResultsTest {
         AccountLookupResponseDTO notFound = new AccountLookupResponseDTO("1", "payee", List.of(), false);
         assertThat(AccountLookupResults.variables(notFound)).containsEntry("accountLookupFailed", true)
                 .doesNotContainKey("partyLookupFspId");
+    }
+
+    /**
+     * PHEE-578: account-mapper's codes are GovStack's two-digit ones; Gazelle registers payees by bank account (00).
+     */
+    @Test
+    void readsAccountMappersModalityCodes() {
+        AccountLookupResponseDTO byAccount = new AccountLookupResponseDTO("1", "0495822412",
+                List.of(new PaymentModalityDTO("00", "000000001", "bluebank")), true);
+        assertThat(AccountLookupResults.variables(byAccount)).containsEntry("payeePartyIdType", "ACCOUNT_ID")
+                .containsEntry("payeePartyId", "000000001").containsEntry("partyLookupFspId", "bluebank");
     }
 }
