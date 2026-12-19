@@ -12,9 +12,12 @@ import org.json.JSONObject;
  *
  * <ul>
  * <li>COMPLETED: paid.</li>
- * <li>FAILED or EXCEPTION: not paid. Polling stops, and the voucher can be used again.</li>
- * <li>Anything else (no transfer found yet, IN_PROGRESS, UNKNOWN): poll again. When the polls run out the outcome is
- * unknown, and the voucher stays UTILIZED: the transfer may still complete, and re-activating it could pay twice.</li>
+ * <li>FAILED: not paid. Polling stops, and the voucher can be used again.</li>
+ * <li>EXCEPTION or UNKNOWN: Payment Hub is waiting for an operator. Operations shows EXCEPTION for any incident on the
+ * transfer's workflow, including one raised after the switch committed the payment, and an operator may resolve it so
+ * the transfer completes. Polling stops and the outcome is unknown: the voucher stays UTILIZED.</li>
+ * <li>Anything else (no transfer found yet, IN_PROGRESS): poll again. When the polls run out the outcome is unknown,
+ * and the voucher stays UTILIZED: the transfer may still complete, and re-activating it could pay twice.</li>
  * </ul>
  *
  * <p>
@@ -57,10 +60,17 @@ public final class TransferStatusCheck {
             variables.put(RETRY, retry);
             return variables;
         }
-        if ("FAILED".equals(status) || "EXCEPTION".equals(status)) {
+        if ("FAILED".equals(status)) {
             variables.put(RETRY, maxRetry);
             variables.put(OUTCOME_UNKNOWN, false);
             variables.put(FAILURE_REASON, "The payment failed (" + status + ")");
+            return variables;
+        }
+        if ("EXCEPTION".equals(status) || "UNKNOWN".equals(status)) {
+            variables.put(RETRY, maxRetry);
+            variables.put(OUTCOME_UNKNOWN, true);
+            variables.put(FAILURE_REASON, "The payment is waiting for an operator's decision (" + status
+                    + "): the voucher stays used until the payment's outcome is settled");
             return variables;
         }
         int polls = retry + 1;

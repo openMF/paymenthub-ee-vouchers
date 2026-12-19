@@ -67,10 +67,10 @@ public class RedeemVoucherService {
             if (voucher.getStatus().equals(ACTIVE.getValue())
                     && voucher.getExpiryDate().toLocalDate().isAfter(LocalDate.now(ZoneId.systemDefault()))
                     && voucher.getVoucherNo().equals(SecurityUtil.hash(voucherNumber))
-                    && voucher.getRegisteringInstitutionId().equals(registeringInstitutionId)) {
+                    && voucher.getRegisteringInstitutionId().equals(registeringInstitutionId)
+                    // claimed in one statement: of two redemptions at once, one wins (PHEE-578)
+                    && voucherRepository.changeStatus(voucher.getSerialNo(), ACTIVE.getValue(), UTILIZED.getValue()) == 1) {
                 voucher.setStatus(UTILIZED.getValue());
-                voucherRepository.save(voucher);
-
             } else {
                 return new RedeemVoucherResponseDTO(FAILURE.getValue(), "Voucher Details Invalid!",
                         redeemVoucherRequestDTO.getVoucherSecretNumber(), voucher.getAmount().toString(),
@@ -101,9 +101,9 @@ public class RedeemVoucherService {
             if (voucher.getStatus().equals(ACTIVE.getValue())
                     && voucher.getExpiryDate().toLocalDate().isAfter(LocalDate.now(ZoneId.systemDefault()))
                     && voucher.getVoucherNo().equals(SecurityUtil.hash(voucherNumber))
-                    && voucher.getRegisteringInstitutionId().equals(registeringInstitutionId)) {
-                voucher.setStatus(UTILIZED.getValue());
-                voucherRepository.save(voucher);
+                    && voucher.getRegisteringInstitutionId().equals(registeringInstitutionId)
+                    // claimed in one statement: of two redemptions at once, only one starts a payment (PHEE-578)
+                    && voucherRepository.changeStatus(voucher.getSerialNo(), ACTIVE.getValue(), UTILIZED.getValue()) == 1) {
                 Map<String, Object> extraVariables = new HashMap<>();
                 extraVariables.put("payeeIdentity", voucher.getPayeeFunctionalId());
                 extraVariables.put("registeringInstitutionId", registeringInstitutionId);
@@ -114,7 +114,18 @@ public class RedeemVoucherService {
                 // redemption never found its voucher to re-activate it (PHEE-578)
                 extraVariables.put("voucherSerialNumber", voucher.getSerialNo());
                 extraVariables.put("paymentAdvice", paymentAdvice);
-                zeebeProcessStarter.startZeebeWorkflow("redeem_and_pay_voucher", null, extraVariables);
+                try {
+                    zeebeProcessStarter.startZeebeWorkflow("redeem_and_pay_voucher", null, extraVariables);
+                } catch (RuntimeException e) {
+                    // nothing was paid: the voucher can be used again, and the source is told rather than left waiting
+                    logger.error("Voucher {}: the redemption workflow didn't start: {}", voucher.getSerialNo(), e.getMessage());
+                    voucherRepository.changeStatus(voucher.getSerialNo(), UTILIZED.getValue(), ACTIVE.getValue());
+                    sendCallbackService.sendCallback(objectMapper.writeValueAsString(
+                            new RedeemVoucherResponseDTO(FAILURE.getValue(), "The redemption couldn't start; the voucher can be used again",
+                                    redeemVoucherRequestDTO.getVoucherSecretNumber(), voucher.getAmount().toString(),
+                                    LocalDateTime.now(ZoneId.systemDefault()).toString(), null)),
+                            callbackURL);
+                }
             } else {
                 RedeemVoucherResponseDTO redeemVoucherResponseDTO = new RedeemVoucherResponseDTO(FAILURE.getValue(),
                         "Voucher number Utilized!", redeemVoucherRequestDTO.getVoucherSecretNumber(), "",
