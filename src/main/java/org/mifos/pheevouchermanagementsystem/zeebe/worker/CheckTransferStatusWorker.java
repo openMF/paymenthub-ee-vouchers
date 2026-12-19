@@ -8,11 +8,12 @@ import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.THRESHO
 import io.camunda.zeebe.client.ZeebeClient;
 import io.restassured.RestAssured;
 import io.restassured.builder.RequestSpecBuilder;
-import io.restassured.builder.ResponseSpecBuilder;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.annotation.PostConstruct;
 import java.util.Map;
 import org.mifos.pheevouchermanagementsystem.config.OperationsApiProperties;
+import org.mifos.pheevouchermanagementsystem.service.OperationsToken;
 import org.mifos.pheevouchermanagementsystem.util.TransferStatusCheck;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,6 +29,8 @@ public class CheckTransferStatusWorker {
 
     @Autowired
     private OperationsApiProperties operationsApiProperties;
+    @Autowired
+    private OperationsToken operationsToken;
     @Value("${maxRetry}")
     private int maxRetry;
     @Value("${thresholdDelay}")
@@ -46,18 +49,33 @@ public class CheckTransferStatusWorker {
             existingVariables.put(MAX_RETRY, maxRetry);
 
             int retry = existingVariables.get(RETRY) instanceof Number polls ? polls.intValue() : 0;
-            RequestSpecification requestSpec = new RequestSpecBuilder().build();
-            requestSpec.relaxedHTTPSValidation();
             // the transfer started at the payer's bank, so that's the tenant that holds it (PHEE-578; it was the
             // payee's bank)
-            requestSpec.header("Platform-TenantId", existingVariables.get(INITIATOR_FSP_ID).toString());
-            requestSpec.header("Content-Type", "application/json");
+            String tenant = existingVariables.get(INITIATOR_FSP_ID).toString();
             String clientCorrelationId = existingVariables.get("clientCorrelationId").toString();
-
-            String response = RestAssured.given(requestSpec).baseUri(operationsApiProperties.hostname()).expect()
-                    .spec(new ResponseSpecBuilder().expectStatusCode(200).build()).when()
-                    .get(operationsApiProperties.endpoints().transfers() + "&clientCorrelationId=" + clientCorrelationId).andReturn()
-                    .asString();
+            String response;
+            try {
+                RequestSpecification requestSpec = new RequestSpecBuilder().build();
+                requestSpec.relaxedHTTPSValidation();
+                requestSpec.header("Platform-TenantId", tenant);
+                requestSpec.header("Content-Type", "application/json");
+                String authorization = operationsToken.authorization(tenant);
+                if (authorization != null) {
+                    requestSpec.header("Authorization", authorization);
+                }
+                Response answer = RestAssured.given(requestSpec).baseUri(operationsApiProperties.hostname()).when()
+                        .get(operationsApiProperties.endpoints().transfers() + "&clientCorrelationId=" + clientCorrelationId).andReturn();
+                if (answer.statusCode() != 200) {
+                    throw new IllegalStateException("Operations answered the transfer search HTTP " + answer.statusCode());
+                }
+                response = answer.asString();
+            } catch (RuntimeException e) {
+                // a non-200 threw an AssertionError, which the job client didn't report: the job just timed out and
+                // ran again, with nothing in the log (PHEE-578)
+                logger.error("Transfer {}: status check failed: {}", clientCorrelationId, e.getMessage());
+                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).errorMessage(e.getMessage()).send().join();
+                return;
+            }
 
             String status = TransferStatusCheck.status(response);
             logger.info("Transfer {} status {}, check {} of {}", clientCorrelationId, status, retry + 1, maxRetry);

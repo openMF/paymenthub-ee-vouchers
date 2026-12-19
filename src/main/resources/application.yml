@@ -62,6 +62,12 @@ operations:
   hostname: "https://ops-bk.sandbox.mifos.io"
   endpoints:
     transfers: "/api/v1/transfers?size=1&page=0"
+    auth: "/oauth/token"
+  # The operations user the transfer status check logs in as (PHEE-578), with the OAuth client
+  # client-id / client-secret ("client", no secret). Blank: no login, for an operations API without auth.
+  # Set OPERATIONS_USERNAME and OPERATIONS_PASSWORD.
+  username: ""
+  password: ""
 
 mock_schema:
   # The batch authorizer: the payer bank's getAuthorization stand-in (mock-payment-schema). No default: the

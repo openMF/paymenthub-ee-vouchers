@@ -118,6 +118,19 @@ class ConfigurationBindingTest {
 
         assertThat(properties.hostname()).isEqualTo("https://ops-bk.sandbox.mifos.io");
         assertThat(properties.endpoints().transfers()).isEqualTo("/api/v1/transfers?size=1&page=0");
+        // no login unless a username is set (PHEE-578)
+        assertThat(properties.authenticates()).isFalse();
+        assertThat(properties.clientId()).isEqualTo("client");
+        assertThat(properties.authUrl()).isEqualTo("https://ops-bk.sandbox.mifos.io/oauth/token");
+    }
+
+    @Test
+    @DisplayName("the operations login binds from environment variables")
+    void operationsLoginBinds() {
+        OperationsApiProperties properties = bind(Map.of("OPERATIONS_USERNAME", "mifos", "OPERATIONS_PASSWORD", "secret"), "operations",
+                OperationsApiProperties.class);
+        assertThat(properties.authenticates()).isTrue();
+        assertThat(properties.username()).isEqualTo("mifos");
     }
 
     @Test
