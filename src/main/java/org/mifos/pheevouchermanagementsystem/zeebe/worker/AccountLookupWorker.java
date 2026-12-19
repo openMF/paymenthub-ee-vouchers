@@ -5,7 +5,6 @@ import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.CACHED_
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.CALLBACK;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.HOST;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.INITIATOR_FSP_ID;
-import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.PARTY_LOOKUP_FSP_ID;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.PAYEE_IDENTITY;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.PAYER_IDENTIFIER;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.PAYER_IDENTIFIER_TYPE;
@@ -74,7 +73,7 @@ public class AccountLookupWorker extends BaseWorker {
 
             Exchange exchange = new DefaultExchange(camelContext);
             exchange.setProperty(HOST, identityAccountMapperProperties.hostname());
-            exchange.setProperty(CALLBACK, identityAccountMapperProperties.hostname() + "/accountLookupCallback");
+            exchange.setProperty(CALLBACK, AccountLookupResults.callbackUrl(voucherProperties.hostname()));
             exchange.setProperty(TRANSACTION_ID, existingVariables.get(TRANSACTION_ID));
             exchange.setProperty(REQUEST_ID, job.getKey());
             exchange.setProperty(REGISTERING_INSTITUTION_ID, existingVariables.get("registeringInstitutionId").toString());
@@ -107,10 +106,6 @@ public class AccountLookupWorker extends BaseWorker {
                 accountLookupResponseDTO = objectMapper.readValue(response, AccountLookupResponseDTO.class);
                 // an empty modality list is a failed lookup, not an IndexOutOfBounds (PHEE-510)
                 existingVariables.putAll(AccountLookupResults.variables(accountLookupResponseDTO));
-                if (!AccountLookupResults.failed(accountLookupResponseDTO)) {
-                    existingVariables.put(PARTY_LOOKUP_FSP_ID,
-                            accountLookupResponseDTO.getPaymentModalityList().get(0).getBankingInstitutionCode());
-                }
             }
 
             client.newCompleteCommand(job.getKey()).variables(existingVariables).send().join();
