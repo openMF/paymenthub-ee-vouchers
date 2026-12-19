@@ -120,23 +120,53 @@ public class RedeemVoucherService {
                     // nothing was paid: the voucher can be used again, and the source is told rather than left waiting
                     logger.error("Voucher {}: the redemption workflow didn't start: {}", voucher.getSerialNo(), e.getMessage());
                     voucherRepository.changeStatus(voucher.getSerialNo(), UTILIZED.getValue(), ACTIVE.getValue());
-                    sendCallbackService.sendCallback(objectMapper.writeValueAsString(
-                            new RedeemVoucherResponseDTO(FAILURE.getValue(), "The redemption couldn't start; the voucher can be used again",
-                                    redeemVoucherRequestDTO.getVoucherSecretNumber(), voucher.getAmount().toString(),
-                                    LocalDateTime.now(ZoneId.systemDefault()).toString(), null)),
+                    sendCallbackService.sendCallback(
+                            objectMapper.writeValueAsString(new RedeemVoucherResponseDTO(FAILURE.getValue(),
+                                    "The redemption couldn't start; the voucher can be used again", voucher.getSerialNo(),
+                                    voucher.getAmount().toString(), LocalDateTime.now(ZoneId.systemDefault()).toString(), null)),
                             callbackURL);
                 }
             } else {
-                RedeemVoucherResponseDTO redeemVoucherResponseDTO = new RedeemVoucherResponseDTO(FAILURE.getValue(),
-                        "Voucher number Utilized!", redeemVoucherRequestDTO.getVoucherSecretNumber(), "",
-                        LocalDateTime.now(ZoneId.systemDefault()).toString(), null);
-
-                String body = objectMapper.writeValueAsString(redeemVoucherResponseDTO);
-                sendCallbackService.sendCallback(body, callbackURL);
+                // the reason and the serial number, so the source can tell which voucher was refused and why; it was
+                // always "Utilized!" and echoed the encrypted secret (PHEE-578)
+                boolean ownVoucher = registeringInstitutionId != null
+                        && registeringInstitutionId.equals(voucher.getRegisteringInstitutionId());
+                sendFailure(refusalReason(voucher, registeringInstitutionId), ownVoucher ? voucher.getSerialNo() : null, callbackURL);
             }
         } catch (RuntimeException | NoSuchPaddingException | IllegalBlockSizeException | NoSuchAlgorithmException | BadPaddingException
                 | InvalidKeySpecException | InvalidKeyException | JsonProcessingException e) {
             logger.error(e.getMessage());
+            // the source is told rather than left waiting for a callback that never comes (PHEE-578)
+            String message = e instanceof VoucherNotFoundException ? "Voucher Not Found!"
+                    : e instanceof RuntimeException ? "The redemption couldn't be processed" : "Voucher number invalid!";
+            sendFailure(message, null, callbackURL);
+        }
+    }
+
+    /** Why a voucher found by its secret can't be redeemed now. */
+    static String refusalReason(Voucher voucher, String registeringInstitutionId) {
+        if (registeringInstitutionId == null || !registeringInstitutionId.equals(voucher.getRegisteringInstitutionId())) {
+            return "Voucher Not Found!";
+        }
+        if (UTILIZED.getValue().equals(voucher.getStatus())) {
+            return "Voucher number Utilized!";
+        }
+        if (!ACTIVE.getValue().equals(voucher.getStatus())) {
+            return "The voucher isn't active (status " + voucher.getStatus() + ")";
+        }
+        if (!voucher.getExpiryDate().toLocalDate().isAfter(LocalDate.now(ZoneId.systemDefault()))) {
+            return "The voucher has expired";
+        }
+        // it was ACTIVE when read and another redemption claimed it first
+        return "Voucher number Utilized!";
+    }
+
+    private void sendFailure(String message, String serialNo, String callbackURL) {
+        try {
+            sendCallbackService.sendCallback(objectMapper.writeValueAsString(new RedeemVoucherResponseDTO(FAILURE.getValue(), message,
+                    serialNo, "", LocalDateTime.now(ZoneId.systemDefault()).toString(), null)), callbackURL);
+        } catch (JsonProcessingException | RuntimeException e) {
+            logger.error("The redemption's failure callback wasn't sent: {}", e.getMessage());
         }
     }
 }
