@@ -110,7 +110,9 @@ public class RedeemVoucherService {
                 extraVariables.put("callbackURL", callbackURL);
                 extraVariables.put("amount", voucher.getAmount());
                 extraVariables.put("currency", voucher.getCurrency());
-                extraVariables.put("voucherSerialNumber", redeemVoucherRequestDTO.getVoucherSecretNumber());
+                // the serial number, which the workers look the voucher up by; it was the secret number, so a failed
+                // redemption never found its voucher to re-activate it (PHEE-578)
+                extraVariables.put("voucherSerialNumber", voucher.getSerialNo());
                 extraVariables.put("paymentAdvice", paymentAdvice);
                 zeebeProcessStarter.startZeebeWorkflow("redeem_and_pay_voucher", null, extraVariables);
             } else {

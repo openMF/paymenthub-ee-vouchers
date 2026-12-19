@@ -1,10 +1,9 @@
 package org.mifos.pheevouchermanagementsystem.zeebe.worker;
 
-import static org.mifos.pheevouchermanagementsystem.util.VoucherStatusEnum.ACTIVE;
+import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.INITIATOR_FSP_ID;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.MAX_RETRY;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.RETRY;
 import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.THRESHOLD_DELAY;
-import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.TRANSACTION_COMPLETED;
 
 import io.camunda.zeebe.client.ZeebeClient;
 import io.restassured.RestAssured;
@@ -13,12 +12,8 @@ import io.restassured.builder.ResponseSpecBuilder;
 import io.restassured.specification.RequestSpecification;
 import jakarta.annotation.PostConstruct;
 import java.util.Map;
-import org.json.JSONArray;
-import org.json.JSONObject;
 import org.mifos.pheevouchermanagementsystem.config.OperationsApiProperties;
-import org.mifos.pheevouchermanagementsystem.domain.Voucher;
-import org.mifos.pheevouchermanagementsystem.exception.VoucherNotFoundException;
-import org.mifos.pheevouchermanagementsystem.repository.VoucherRepository;
+import org.mifos.pheevouchermanagementsystem.util.TransferStatusCheck;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,9 +33,6 @@ public class CheckTransferStatusWorker {
     @Value("${thresholdDelay}")
     private String thresholdDelay;
 
-    @Autowired
-    private VoucherRepository voucherRepository;
-
     private static final Logger logger = LoggerFactory.getLogger(CheckTransferStatusWorker.class);
 
     @PostConstruct
@@ -52,60 +44,25 @@ public class CheckTransferStatusWorker {
 
             existingVariables.put(THRESHOLD_DELAY, thresholdDelay);
             existingVariables.put(MAX_RETRY, maxRetry);
-            existingVariables.put(TRANSACTION_COMPLETED, false);
 
-            int retry = existingVariables.getOrDefault(RETRY, 0).equals(existingVariables.get(MAX_RETRY)) ? 0
-                    : (int) existingVariables.getOrDefault(RETRY, 0);
-            if (retry <= maxRetry) {
-                logger.info("No of retry {} of max retry count {}", retry, maxRetry);
-                RequestSpecification requestSpec = new RequestSpecBuilder().build();
-                requestSpec.relaxedHTTPSValidation();
-                requestSpec.header("Platform-TenantId", existingVariables.get("partyLookupFspId").toString());
-                requestSpec.header("Content-Type", "application/json");
-                String clientCorrelationId = existingVariables.get("clientCorrelationId").toString();
+            int retry = existingVariables.get(RETRY) instanceof Number polls ? polls.intValue() : 0;
+            RequestSpecification requestSpec = new RequestSpecBuilder().build();
+            requestSpec.relaxedHTTPSValidation();
+            // the transfer started at the payer's bank, so that's the tenant that holds it (PHEE-578; it was the
+            // payee's bank)
+            requestSpec.header("Platform-TenantId", existingVariables.get(INITIATOR_FSP_ID).toString());
+            requestSpec.header("Content-Type", "application/json");
+            String clientCorrelationId = existingVariables.get("clientCorrelationId").toString();
 
-                String response = RestAssured.given(requestSpec).baseUri(operationsApiProperties.hostname()).expect()
-                        .spec(new ResponseSpecBuilder().expectStatusCode(200).build()).when()
-                        .get(operationsApiProperties.endpoints().transfers() + "&clientCorrelationId=" + clientCorrelationId).andReturn()
-                        .asString();
+            String response = RestAssured.given(requestSpec).baseUri(operationsApiProperties.hostname()).expect()
+                    .spec(new ResponseSpecBuilder().expectStatusCode(200).build()).when()
+                    .get(operationsApiProperties.endpoints().transfers() + "&clientCorrelationId=" + clientCorrelationId).andReturn()
+                    .asString();
 
-                JSONObject responseJson = new JSONObject(response);
-                String status = null;
-                if (responseJson.has("content")) {
-                    JSONArray contentArray = responseJson.getJSONArray("content");
-                    if (contentArray.length() > 0) {
-                        JSONObject contentObject = contentArray.getJSONObject(0);
-                        if (contentObject.has("status")) {
-                            status = contentObject.getString("status");
-                        }
-                    } else {
-                        retry++;
-                        existingVariables.put(RETRY, retry);
-                    }
-                }
-
-                if (status != null) {
-                    if (!status.equals("COMPLETED")) {
-                        try {
-                            Voucher voucher = voucherRepository.findBySerialNo(existingVariables.get("voucherSerialNumber").toString())
-                                    .orElseThrow(() -> VoucherNotFoundException
-                                            .voucherNotFound(existingVariables.get("voucherSerialNumber").toString()));
-                            voucher.setStatus(ACTIVE.getValue());
-                            existingVariables.put(TRANSACTION_COMPLETED, false);
-                            logger.info("Updating voucher status as ACTIVE redemption FAILED");
-                            voucherRepository.save(voucher);
-                        } catch (RuntimeException e) {
-                            logger.error(e.getMessage());
-                        }
-                    }
-                    if (status.equals("COMPLETED")) {
-                        existingVariables.put(TRANSACTION_COMPLETED, true);
-                        existingVariables.put("status", status);
-                    }
-                }
-                logger.info("Updating status zeebe variable");
-
-            }
+            String status = TransferStatusCheck.status(response);
+            logger.info("Transfer {} status {}, check {} of {}", clientCorrelationId, status, retry + 1, maxRetry);
+            // the voucher is re-activated, if at all, by send-failure-voucher
+            existingVariables.putAll(TransferStatusCheck.variables(status, retry, maxRetry));
 
             client.newCompleteCommand(job.getKey()).variables(existingVariables).send().join();
         }).name("check-transfer-status").open();
