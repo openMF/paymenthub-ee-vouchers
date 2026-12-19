@@ -11,6 +11,7 @@ import java.math.BigDecimal;
 import java.util.Map;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
+import org.mifos.pheevouchermanagementsystem.config.BatchAuthorizerSettings;
 import org.mifos.pheevouchermanagementsystem.config.PayerProperties;
 import org.mifos.pheevouchermanagementsystem.config.VoucherProperties;
 import org.mifos.pheevouchermanagementsystem.config.ZeebeProperties;
@@ -33,11 +34,16 @@ public class BatchAuthorizationWorker extends BaseWorker {
     private CamelContext camelContext;
     @Autowired
     private ZeebeProperties zeebeProperties;
-    // The base path stays a constant: each batch's endpoint is built per job (PHEE-410).
+    // The payer bank's authorizer (PHEE-411). The old mock_schema.* names are read too, as deprecated fallbacks. The
+    // base path stays a constant: each batch's endpoint is built per job (PHEE-410).
+    @Value("${batch-authorization.contactpoint:}")
+    private String contactpoint;
+    @Value("${batch-authorization.endpoint:}")
+    private String endpoint;
     @Value("${mock_schema.hostname:}")
-    private String mockSchemaHostname;
-    @Value("${mock_schema.endpoints.batch_auth:/batches/}")
-    private String batchAuthEndpoint;
+    private String oldContactpoint;
+    @Value("${mock_schema.endpoints.batch_auth:}")
+    private String oldEndpoint;
     @Autowired
     private VoucherProperties voucherProperties;
     @Autowired
@@ -46,13 +52,15 @@ public class BatchAuthorizationWorker extends BaseWorker {
     @Override
     public void setup() {
         logger.info("## generating " + BATCH_AUTH.getValue() + "zeebe worker");
+        BatchAuthorizerSettings authorizer = BatchAuthorizerSettings.resolve(contactpoint, oldContactpoint, endpoint, oldEndpoint);
+        authorizer.warnings().forEach(logger::warn);
         zeebeClient.newWorker().jobType(BATCH_AUTH.getValue()).handler((client, job) -> {
             logger.info("Job '{}' started from process '{}' with key {}", job.getType(), job.getBpmnProcessId(), job.getKey());
-            if (mockSchemaHostname == null || mockSchemaHostname.isBlank()) {
+            if (!authorizer.hasAuthorizer()) {
                 // retrying can't supply an authorizer: raise an incident that says so
-                client.newFailCommand(job.getKey()).retries(0)
-                        .errorMessage("No batch authorizer is configured (mock_schema.hostname); the batch can't be authorized").send()
-                        .join();
+                client.newFailCommand(job.getKey()).retries(0).errorMessage(
+                        "No batch authorizer is configured (" + BatchAuthorizerSettings.CONTACTPOINT + "); the batch can't be authorized")
+                        .send().join();
                 return;
             }
             Map<String, Object> existingVariables = job.getVariablesAsMap();
@@ -68,18 +76,22 @@ public class BatchAuthorizationWorker extends BaseWorker {
             requestSpec.header("X-Client-Correlation-ID", job.getKey());
             requestSpec.header("Content-Type", "application/json");
             requestSpec.header("X-CallbackURL", voucherProperties.hostname() + "/authorization/callbacks");
+            // the payer's bank resolves the payer in this tenant; connector-ams-mifosx answers 400 without it
+            // (PHEE-411)
+            requestSpec.header("Platform-TenantId", payerProperties.tenant());
             requestSpec.queryParam("command", "authorize");
             AuthorizationRequest authorizationRequest = new AuthorizationRequest();
             authorizationRequest.setBatchId(batchId);
             authorizationRequest.setPayerIdentifier(payerProperties.identifier());
+            authorizationRequest.setPayerIdentifierType(payerProperties.identifierType());
             String totalAmount = existingVariables.get("totalAmount").toString();
             authorizationRequest.setAmount(new BigDecimal(totalAmount));
             authorizationRequest.setCurrency(existingVariables.get("currency").toString());
 
             int status;
             try {
-                status = RestAssured.given(requestSpec).baseUri(mockSchemaHostname).body(authorizationRequest).when()
-                        .post(BatchAuthorization.endpointFor(batchAuthEndpoint, batchId)).andReturn().statusCode();
+                status = RestAssured.given(requestSpec).baseUri(authorizer.contactpoint()).body(authorizationRequest).when()
+                        .post(BatchAuthorization.endpointFor(authorizer.endpoint(), batchId)).andReturn().statusCode();
             } catch (Exception e) {
                 // RestAssured throws a refused connection (ConnectException) without declaring it: caught too, so it
                 // gets the backoff, not Zeebe's default fail with none

@@ -46,15 +46,22 @@ class BatchAuthorizationWorkerTest {
         }
     }
 
-    /** The worker's job handler, as setup() registers it, with {@code hostname} as the authorizer. */
+    /** The worker's job handler, as setup() registers it, with {@code hostname} as the authorizer (the new setting). */
     private static JobHandler handler(String hostname) {
+        return handler(hostname, "");
+    }
+
+    /** The handler with the new and the old (deprecated) contact point settings. */
+    private static JobHandler handler(String contactpoint, String oldContactpoint) {
         ZeebeClient zeebe = mock(ZeebeClient.class, RETURNS_DEEP_STUBS);
         BatchAuthorizationWorker worker = new BatchAuthorizationWorker();
         ReflectionTestUtils.setField(worker, "zeebeClient", zeebe);
         ReflectionTestUtils.setField(worker, "zeebeProperties",
                 new ZeebeProperties(new ZeebeProperties.Broker("zeebe:26500"), new ZeebeProperties.Client(1, 10, 1)));
-        ReflectionTestUtils.setField(worker, "mockSchemaHostname", hostname);
-        ReflectionTestUtils.setField(worker, "batchAuthEndpoint", "/batches/");
+        ReflectionTestUtils.setField(worker, "contactpoint", contactpoint);
+        ReflectionTestUtils.setField(worker, "endpoint", "");
+        ReflectionTestUtils.setField(worker, "oldContactpoint", oldContactpoint);
+        ReflectionTestUtils.setField(worker, "oldEndpoint", "");
         ReflectionTestUtils.setField(worker, "voucherProperties", new VoucherProperties("http://vouchers"));
         ReflectionTestUtils.setField(worker, "payerProperties", new PayerProperties("greenbank", "111", "MSISDN"));
         worker.setup();
@@ -93,7 +100,8 @@ class BatchAuthorizationWorkerTest {
         handler("").handle(client, job("B1"));
 
         verify(client.newFailCommand(KEY)).retries(0);
-        verify(client.newFailCommand(KEY).retries(0)).errorMessage(contains("No batch authorizer is configured"));
+        verify(client.newFailCommand(KEY).retries(0))
+                .errorMessage(contains("No batch authorizer is configured (batch-authorization.contactpoint)"));
         verify(client, never()).newCompleteCommand(anyLong());
     }
 
@@ -141,6 +149,58 @@ class BatchAuthorizationWorkerTest {
         assertThat(path.get()).isEqualTo("/batches/B2");
 
         verify(client.newCompleteCommand(KEY), org.mockito.Mockito.times(2)).variables(Map.of(CACHED_TRANSACTION_ID, KEY));
+        verify(client, never()).newFailCommand(anyLong());
+    }
+
+    /** A local authorizer answering 202 that keeps the last request's headers and body. */
+    private String authorizerRecording(AtomicReference<com.sun.net.httpserver.Headers> headers, AtomicReference<String> body)
+            throws Exception {
+        authorizer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        authorizer.createContext("/", exchange -> {
+            headers.set(exchange.getRequestHeaders());
+            body.set(new String(exchange.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(202, -1);
+            exchange.close();
+        });
+        authorizer.start();
+        return "http://127.0.0.1:" + authorizer.getAddress().getPort();
+    }
+
+    @Test
+    void theRequestCarriesThePayersTenantAndIdentifierType_whichThePayerBankNeeds() throws Exception {
+        AtomicReference<com.sun.net.httpserver.Headers> headers = new AtomicReference<>();
+        AtomicReference<String> body = new AtomicReference<>();
+        String hostname = authorizerRecording(headers, body);
+
+        handler(hostname).handle(client, job("B1"));
+
+        assertThat(headers.get().getFirst("Platform-TenantId")).isEqualTo("greenbank");
+        assertThat(headers.get().getFirst("X-CallbackURL")).isEqualTo("http://vouchers/authorization/callbacks");
+        assertThat(headers.get().getFirst("X-Client-Correlation-ID")).isEqualTo(String.valueOf(KEY));
+        assertThat(body.get()).contains("\"payerIdentifier\":\"111\"").contains("\"payerIdentifierType\":\"MSISDN\"")
+                .contains("\"batchId\":\"B1\"").contains("\"currency\":\"USD\"");
+    }
+
+    @Test
+    void theOldSettingNameStillReachesTheAuthorizer() throws Exception {
+        AtomicReference<String> path = new AtomicReference<>();
+        String hostname = authorizerAnswering(202, path);
+
+        handler("", hostname).handle(client, job("B1"));
+
+        assertThat(path.get()).isEqualTo("/batches/B1");
+        verify(client.newCompleteCommand(KEY)).variables(Map.of(CACHED_TRANSACTION_ID, KEY));
+    }
+
+    @Test
+    void whenBothNamesAreSetTheNewOneWins() throws Exception {
+        AtomicReference<String> path = new AtomicReference<>();
+        String hostname = authorizerAnswering(202, path);
+
+        // the old name points at a port nothing listens on: had it been used, the job would fail
+        handler(hostname, "http://127.0.0.1:1").handle(client, job("B1"));
+
+        assertThat(path.get()).isEqualTo("/batches/B1");
         verify(client, never()).newFailCommand(anyLong());
     }
 }
