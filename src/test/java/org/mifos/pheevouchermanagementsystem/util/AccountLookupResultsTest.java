@@ -60,4 +60,20 @@ class AccountLookupResultsTest {
         assertThat(AccountLookupResults.variables(byAccount)).containsEntry("payeePartyIdType", "ACCOUNT_ID")
                 .containsEntry("payeePartyId", "000000001").containsEntry("partyLookupFspId", "bluebank");
     }
+
+    /**
+     * PHEE-578: a payee registered as a wallet (03) was looked up, then connector-channel couldn't name the identifier
+     * type, and the redemption stopped at an incident with the voucher used.
+     */
+    @Test
+    void aModalityPaymentHubCantPayToIsALookupFailure() {
+        for (String code : List.of("02", "03", "04", "99")) {
+            AccountLookupResponseDTO wallet = new AccountLookupResponseDTO("1", "payee",
+                    List.of(new PaymentModalityDTO(code, "w-1", "bluebank")), true);
+            Map<String, Object> variables = AccountLookupResults.variables(wallet);
+            assertThat(variables).as(code).containsEntry("accountLookupFailed", true);
+            assertThat(RedemptionFailure.reactivate(variables)).isTrue();
+            assertThat(RedemptionFailure.reason(variables)).contains("modality " + code);
+        }
+    }
 }

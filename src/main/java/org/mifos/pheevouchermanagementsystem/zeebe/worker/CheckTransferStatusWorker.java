@@ -11,6 +11,7 @@ import io.restassured.builder.RequestSpecBuilder;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.annotation.PostConstruct;
+import java.time.Duration;
 import java.util.Map;
 import org.mifos.pheevouchermanagementsystem.config.OperationsApiProperties;
 import org.mifos.pheevouchermanagementsystem.service.OperationsToken;
@@ -37,6 +38,7 @@ public class CheckTransferStatusWorker {
     private String thresholdDelay;
 
     private static final Logger logger = LoggerFactory.getLogger(CheckTransferStatusWorker.class);
+    private static final Duration STATUS_RETRY_BACKOFF = Duration.ofSeconds(10);
 
     @PostConstruct
     public void setup() {
@@ -51,8 +53,8 @@ public class CheckTransferStatusWorker {
             int retry = existingVariables.get(RETRY) instanceof Number polls ? polls.intValue() : 0;
             // the transfer started at the payer's bank, so that's the tenant that holds it (PHEE-578; it was the
             // payee's bank)
-            String tenant = existingVariables.get(INITIATOR_FSP_ID).toString();
-            String clientCorrelationId = existingVariables.get("clientCorrelationId").toString();
+            String tenant = required(existingVariables, INITIATOR_FSP_ID);
+            String clientCorrelationId = required(existingVariables, "clientCorrelationId");
             String response;
             try {
                 RequestSpecification requestSpec = new RequestSpecBuilder().build();
@@ -73,7 +75,10 @@ public class CheckTransferStatusWorker {
                 // a non-200 threw an AssertionError, which the job client didn't report: the job just timed out and
                 // ran again, with nothing in the log (PHEE-578)
                 logger.error("Transfer {}: status check failed: {}", clientCorrelationId, e.getMessage());
-                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).errorMessage(e.getMessage()).send().join();
+                // after a pause: retried at once, a few seconds' outage of the bff used every retry and stopped the
+                // redemption at an incident
+                client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).retryBackoff(STATUS_RETRY_BACKOFF)
+                        .errorMessage(e.getMessage()).send().join();
                 return;
             }
 
@@ -84,5 +89,14 @@ public class CheckTransferStatusWorker {
 
             client.newCompleteCommand(job.getKey()).variables(existingVariables).send().join();
         }).name("check-transfer-status").open();
+    }
+
+    /** A variable the check can't run without; its absence fails the job with the variable's name. */
+    static String required(Map<String, Object> variables, String name) {
+        Object value = variables.get(name);
+        if (value == null) {
+            throw new IllegalStateException("check-transfer-status: the workflow has no " + name);
+        }
+        return value.toString();
     }
 }

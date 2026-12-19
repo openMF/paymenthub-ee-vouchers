@@ -10,6 +10,7 @@ import static org.mifos.pheevouchermanagementsystem.zeebe.ZeebeVariables.TENANT_
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.mifos.pheevouchermanagementsystem.data.AccountLookupResponseDTO;
 import org.mifos.pheevouchermanagementsystem.data.PaymentModalityDTO;
 
@@ -24,6 +25,8 @@ public final class AccountLookupResults {
      * vouchers' route for account-mapper's answer: {@code PUT /accountLookup/Callback} ({@code AccountLookupRoute}).
      */
     public static final String CALLBACK_PATH = "/accountLookup/Callback";
+    /** The modalities connector-channel can pay to; the others (voucher, wallet, virtual address) it can't. */
+    static final Set<String> PAYABLE = Set.of("ACCOUNT_ID", "MSISDN");
 
     private AccountLookupResults() {}
 
@@ -70,9 +73,18 @@ public final class AccountLookupResults {
             return variables;
         }
         PaymentModalityDTO modality = response.getPaymentModalityList().get(0);
+        String identifierType = getKeyByValue(modality.getPaymentModality());
+        if (identifierType == null || !PAYABLE.contains(identifierType)) {
+            // a voucher, wallet or virtual address: Payment Hub can't pay to it, so say so now, while the voucher can
+            // still be used again, not when the transfer is refused (PHEE-578)
+            variables.put(ACCOUNT_LOOKUP_FAILED, true);
+            variables.put(TransferStatusCheck.FAILURE_REASON,
+                    "The payee is registered for payment modality " + modality.getPaymentModality() + ", which Payment Hub can't pay to");
+            return variables;
+        }
         variables.put(ACCOUNT_LOOKUP_FAILED, false);
         variables.put(PAYEE_PARTY_ID, modality.getFinancialAddress());
-        variables.put(PAYEE_PARTY_ID_TYPE, getKeyByValue(modality.getPaymentModality()));
+        variables.put(PAYEE_PARTY_ID_TYPE, identifierType);
         variables.put(TENANT_ID, modality.getBankingInstitutionCode());
         // the payee's bank, which the transfer and its status check name; set here, so a lookup answered by callback
         // sets it as well as one answered at once (PHEE-578)
