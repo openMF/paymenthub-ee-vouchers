@@ -15,6 +15,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class AccountLookupRoute extends BaseRouteBuilder {
 
+    /**
+     * account-mapper's {@code GET /beneficiary}. It was {@code beneficiary/}: Spring Boot 3 doesn't match a trailing
+     * slash, so account-mapper answered every lookup 404 (PHEE-578).
+     */
+    static final String LOOKUP_ENDPOINT = "beneficiary";
+
     @Autowired
     AccountLookupCallbackProcessor accountLookupCallbackProcessor;
 
@@ -36,7 +42,7 @@ public class AccountLookupRoute extends BaseRouteBuilder {
                         simple(new StringBuilder().append(PAYEE_IDENTITY).append("=${exchangeProperty.").append(PAYEE_IDENTITY).append("}&")
                                 .append("requestId=${exchangeProperty.requestId}")
                                 .append("&paymentModality=${exchangeProperty.paymentModality}").toString()))
-                .setProperty(HOST, simple("{{identity-account-mapper.hostname}}")).setProperty(ENDPOINT, simple("beneficiary/"))
+                .setProperty(HOST, simple("{{identity-account-mapper.hostname}}")).setProperty(ENDPOINT, simple(LOOKUP_ENDPOINT))
                 .to("direct:external-api-calling");
     }
 }
