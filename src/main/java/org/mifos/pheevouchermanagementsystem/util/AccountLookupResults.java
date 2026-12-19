@@ -28,11 +28,16 @@ public final class AccountLookupResults {
     private AccountLookupResults() {}
 
     /**
-     * The callback URL vouchers gives account-mapper: its own address ({@code voucher.hostname}) and
-     * {@link #CALLBACK_PATH}. It was account-mapper's own address and a path nobody serves, so the answer never came
-     * back and redemption waited for ever (PHEE-578).
+     * The callback URL vouchers gives account-mapper: {@code account-lookup.callback-url} when it's set, else its own
+     * address ({@code voucher.hostname}) and {@link #CALLBACK_PATH}. The route is served on the Camel port (5050), so
+     * where {@code voucher.hostname} names the Spring port, as in Gazelle, the setting is needed. It was
+     * account-mapper's own address and a path nobody serves, so the answer never came back and redemption waited for
+     * ever (PHEE-578).
      */
-    public static String callbackUrl(String voucherHostname) {
+    public static String callbackUrl(String configured, String voucherHostname) {
+        if (configured != null && !configured.isBlank()) {
+            return configured;
+        }
         String host = voucherHostname.endsWith("/") ? voucherHostname.substring(0, voucherHostname.length() - 1) : voucherHostname;
         return host + CALLBACK_PATH;
     }

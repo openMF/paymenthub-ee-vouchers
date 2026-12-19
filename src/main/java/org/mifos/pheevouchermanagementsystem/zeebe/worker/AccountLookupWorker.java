@@ -55,6 +55,9 @@ public class AccountLookupWorker extends BaseWorker {
     private ZeebeProperties zeebeProperties;
     @Value("${defaultPaymentModality}")
     private String paymentModality;
+    // where account-mapper sends the answer; blank: voucher.hostname + /accountLookup/Callback (PHEE-578)
+    @Value("${account-lookup.callback-url:}")
+    private String callbackUrl;
     private static final Logger logger = LoggerFactory.getLogger(AccountLookupWorker.class);
     private static final Duration LOOKUP_RETRY_BACKOFF = Duration.ofSeconds(5);
 
@@ -73,7 +76,7 @@ public class AccountLookupWorker extends BaseWorker {
 
             Exchange exchange = new DefaultExchange(camelContext);
             exchange.setProperty(HOST, identityAccountMapperProperties.hostname());
-            exchange.setProperty(CALLBACK, AccountLookupResults.callbackUrl(voucherProperties.hostname()));
+            exchange.setProperty(CALLBACK, AccountLookupResults.callbackUrl(callbackUrl, voucherProperties.hostname()));
             exchange.setProperty(TRANSACTION_ID, existingVariables.get(TRANSACTION_ID));
             exchange.setProperty(REQUEST_ID, job.getKey());
             exchange.setProperty(REGISTERING_INSTITUTION_ID, existingVariables.get("registeringInstitutionId").toString());

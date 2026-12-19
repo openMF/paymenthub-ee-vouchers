@@ -53,6 +53,11 @@ payer:
 
 voucher:
   hostname: "https://vouchers.sandbox.mifos.io"
+account-lookup:
+  # Where account-mapper sends a payee lookup's answer: vouchers' Camel route PUT /accountLookup/Callback, served on
+  # the Camel port (5050). Blank: voucher.hostname + /accountLookup/Callback, right only where that host reaches the
+  # Camel port (PHEE-578).
+  callback-url: ""
 operations:
   hostname: "https://ops-bk.sandbox.mifos.io"
   endpoints:

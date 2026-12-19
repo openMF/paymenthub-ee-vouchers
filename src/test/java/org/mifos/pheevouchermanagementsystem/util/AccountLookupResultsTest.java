@@ -24,10 +24,13 @@ class AccountLookupResultsTest {
     /** PHEE-578: account-mapper calls back to vouchers' own route, not to itself. */
     @Test
     void theCallbackIsVouchersOwnRoute() {
-        assertThat(AccountLookupResults.callbackUrl("http://paymenthub-ee-vouchers:80"))
+        assertThat(AccountLookupResults.callbackUrl("", "http://paymenthub-ee-vouchers:80"))
                 .isEqualTo("http://paymenthub-ee-vouchers:80/accountLookup/Callback");
-        assertThat(AccountLookupResults.callbackUrl("https://vouchers.sandbox.mifos.io/"))
+        assertThat(AccountLookupResults.callbackUrl(null, "https://vouchers.sandbox.mifos.io/"))
                 .isEqualTo("https://vouchers.sandbox.mifos.io/accountLookup/Callback");
+        // the route is on the Camel port: where voucher.hostname is the Spring port, the setting names it
+        assertThat(AccountLookupResults.callbackUrl("http://paymenthub-ee-vouchers:5050/accountLookup/Callback",
+                "http://paymenthub-ee-vouchers:80")).isEqualTo("http://paymenthub-ee-vouchers:5050/accountLookup/Callback");
     }
 
     /** PHEE-578: a lookup answered by callback names the payee's bank too, as partyLookupFspId. */
