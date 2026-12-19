@@ -5,8 +5,11 @@ import static org.mifos.pheevouchermanagementsystem.util.RedemptionStatusEnum.OU
 import static org.mifos.pheevouchermanagementsystem.util.VoucherStatusEnum.ACTIVE;
 import static org.mifos.pheevouchermanagementsystem.util.VoucherStatusEnum.UTILIZED;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.zeebe.client.ZeebeClient;
+import io.camunda.zeebe.client.api.response.ActivatedJob;
+import io.camunda.zeebe.client.api.worker.JobClient;
 import jakarta.annotation.PostConstruct;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -43,34 +46,40 @@ public class SendErrorWorker {
 
     @PostConstruct
     public void setup() {
-        zeebeClient.newWorker().jobType("send-failure-voucher").handler((client, job) -> {
-            logger.info("Job '{}' started from process '{}' with key {}", job.getType(), job.getBpmnProcessId(), job.getKey());
-            Map<String, Object> existingVariables = job.getVariablesAsMap();
-            String serialNumber = String.valueOf(existingVariables.get("voucherSerialNumber"));
-            String reason = RedemptionFailure.reason(existingVariables);
-            boolean reactivate = RedemptionFailure.reactivate(existingVariables);
-            if (reactivate) {
-                // only from UTILIZED: a repeat of this job mustn't re-open a voucher another redemption has claimed
-                // since
-                if (voucherRepository.changeStatus(serialNumber, UTILIZED.getValue(), ACTIVE.getValue()) == 1) {
-                    logger.info("Voucher {} can be used again: {}", serialNumber, reason);
-                } else {
-                    logger.warn("Voucher {} wasn't re-activated: it isn't UTILIZED any more", serialNumber);
-                }
+        zeebeClient.newWorker().jobType("send-failure-voucher").handler(this::handle).name("send-failure-voucher").open();
+    }
+
+    /**
+     * Re-opens the voucher when nothing was paid, and tells the source: FAILURE, or OUTCOME_UNKNOWN when it may be
+     * paid.
+     */
+    void handle(JobClient client, ActivatedJob job) throws JsonProcessingException {
+        logger.info("Job '{}' started from process '{}' with key {}", job.getType(), job.getBpmnProcessId(), job.getKey());
+        Map<String, Object> existingVariables = job.getVariablesAsMap();
+        String serialNumber = String.valueOf(existingVariables.get("voucherSerialNumber"));
+        String reason = RedemptionFailure.reason(existingVariables);
+        boolean reactivate = RedemptionFailure.reactivate(existingVariables);
+        if (reactivate) {
+            // only from UTILIZED: a repeat of this job mustn't re-open a voucher another redemption has claimed
+            // since
+            if (voucherRepository.changeStatus(serialNumber, UTILIZED.getValue(), ACTIVE.getValue()) == 1) {
+                logger.info("Voucher {} can be used again: {}", serialNumber, reason);
             } else {
-                logger.error("Voucher {} stays UTILIZED: {}", serialNumber, reason);
+                logger.warn("Voucher {} wasn't re-activated: it isn't UTILIZED any more", serialNumber);
             }
-            // the source was told only of a redemption that succeeded (PHEE-578). A payment that may still complete is
-            // OUTCOME_UNKNOWN, not FAILURE, so the source doesn't take it as not paid
-            Object callbackUrl = existingVariables.get("callbackURL");
-            if (callbackUrl != null) {
-                Object amount = existingVariables.get("amount");
-                RedeemVoucherResponseDTO failure = new RedeemVoucherResponseDTO((reactivate ? FAILURE : OUTCOME_UNKNOWN).getValue(), reason,
-                        serialNumber, amount == null ? null : amount.toString(), LocalDateTime.now(ZoneId.systemDefault()).toString(),
-                        String.valueOf(existingVariables.get("transactionId")));
-                sendCallbackService.sendCallback(objectMapper.writeValueAsString(failure), callbackUrl.toString());
-            }
-            client.newCompleteCommand(job.getKey()).variables(existingVariables).send().join();
-        }).name("send-failure-voucher").open();
+        } else {
+            logger.error("Voucher {} stays UTILIZED: {}", serialNumber, reason);
+        }
+        // the source was told only of a redemption that succeeded (PHEE-578). A payment that may still complete is
+        // OUTCOME_UNKNOWN, not FAILURE, so the source doesn't take it as not paid
+        Object callbackUrl = existingVariables.get("callbackURL");
+        if (callbackUrl != null) {
+            Object amount = existingVariables.get("amount");
+            RedeemVoucherResponseDTO failure = new RedeemVoucherResponseDTO((reactivate ? FAILURE : OUTCOME_UNKNOWN).getValue(), reason,
+                    serialNumber, amount == null ? null : amount.toString(), LocalDateTime.now(ZoneId.systemDefault()).toString(),
+                    String.valueOf(existingVariables.get("transactionId")));
+            sendCallbackService.sendCallback(objectMapper.writeValueAsString(failure), callbackUrl.toString());
+        }
+        client.newCompleteCommand(job.getKey()).variables(existingVariables).send().join();
     }
 }

@@ -39,7 +39,10 @@ public class ZeebeProcessStarter {
             logger.info("zeebee workflow instance from process {} started with transactionId {}, instance key: {}", workflowId,
                     transactionId, instance.getProcessInstanceKey());
         } catch (ClientStatusException ex) {
-            throw new ZeebeClientStatusException(ex.getMessage(), extraVariables.get("requestId").toString(), ex);
+            // redeem-and-pay sends no requestId: String.valueOf, not toString(), so the status code isn't hidden by an
+            // NPE
+            throw new ZeebeClientStatusException(ex.getMessage(),
+                    extraVariables == null ? null : String.valueOf(extraVariables.get("requestId")), ex);
         }
         return transactionId;
     }

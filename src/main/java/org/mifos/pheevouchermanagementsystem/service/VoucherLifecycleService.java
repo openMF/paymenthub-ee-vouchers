@@ -25,7 +25,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class VoucherLifecycleService {
@@ -99,7 +98,9 @@ public class VoucherLifecycleService {
             if (isValidated) {
                 Voucher voucher = fetchVoucher(voucherInstruction);
                 if (validateRegisteringInstitutionId(voucher, registeringInstitutionId)) {
-                    changeStatus(voucher, ACTIVE.getValue());
+                    if (!changeStatus(voucher, ACTIVE.getValue())) {
+                        failedCaseList.add(new FailedCaseDTO(voucherInstruction.getSerialNumber(), STATUS_CHANGED_MEANWHILE));
+                    }
                 } else {
                     FailedCaseDTO failedCase = new FailedCaseDTO(voucherInstruction.getSerialNumber(),
                             "The voucher provided in the request does not correspond to the same registering ID.");
@@ -120,7 +121,9 @@ public class VoucherLifecycleService {
             if (isValidated) {
                 Voucher voucher = fetchVoucher(voucherInstruction);
                 if (validateRegisteringInstitutionId(voucher, registeringInstitutionId)) {
-                    changeStatus(voucher, SUSPENDED.getValue());
+                    if (!changeStatus(voucher, SUSPENDED.getValue())) {
+                        failedCaseList.add(new FailedCaseDTO(voucherInstruction.getSerialNumber(), STATUS_CHANGED_MEANWHILE));
+                    }
                 } else {
                     FailedCaseDTO failedCase = new FailedCaseDTO(voucherInstruction.getSerialNumber(),
                             "The voucher provided in the request does not correspond to the same registering ID.");
@@ -141,7 +144,9 @@ public class VoucherLifecycleService {
             if (isValidated) {
                 Voucher voucher = fetchVoucher(voucherInstruction);
                 if (validateRegisteringInstitutionId(voucher, registeringInstitutionId)) {
-                    changeStatus(voucher, CANCELLED.getValue());
+                    if (!changeStatus(voucher, CANCELLED.getValue())) {
+                        failedCaseList.add(new FailedCaseDTO(voucherInstruction.getSerialNumber(), STATUS_CHANGED_MEANWHILE));
+                    }
                 } else {
                     FailedCaseDTO failedCase = new FailedCaseDTO(voucherInstruction.getSerialNumber(),
                             "The voucher provided in the request does not correspond to the same registering ID.");
@@ -181,13 +186,22 @@ public class VoucherLifecycleService {
         return false;
     }
 
-    @Transactional
-    public void changeStatus(Voucher voucher, String status) {
-        voucher.setStatus(status);
+    static final String STATUS_CHANGED_MEANWHILE = "The voucher's status changed while the request was handled (it may have been redeemed); "
+            + "it was not changed.";
+
+    /**
+     * Moves the voucher to {@code status} only if it still has the status it was read with, in one statement
+     * (PHEE-578). Saving the whole entity overwrote a redemption that claimed the voucher meanwhile: a voucher being
+     * paid could become SUSPENDED, be reactivated and be paid again.
+     *
+     * @return whether the status was changed
+     */
+    public boolean changeStatus(Voucher voucher, String status) {
         try {
-            voucherRepository.save(voucher);
+            return voucherRepository.changeStatus(voucher.getSerialNo(), voucher.getStatus(), status) == 1;
         } catch (RuntimeException e) {
-            logger.error(e.getMessage());
+            logger.error("Voucher {}: the status wasn't changed to {}: {}", voucher.getSerialNo(), status, e.getMessage());
+            return false;
         }
     }
 
