@@ -19,6 +19,7 @@ import org.mifos.pheevouchermanagementsystem.data.VoucherInstruction;
 import org.mifos.pheevouchermanagementsystem.domain.ErrorTracking;
 import org.mifos.pheevouchermanagementsystem.service.CreateVoucherService;
 import org.mifos.pheevouchermanagementsystem.service.SendCallbackService;
+import org.mifos.pheevouchermanagementsystem.util.VoucherCreationFailure;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -71,7 +72,12 @@ public class CreateVoucherWorker extends BaseWorker {
                 }
 
             } else {
-                sendCallbackService.sendCallback("Voucher Creation Failed!", callbackURL);
+                try {
+                    sendCallbackService.sendCallback(objectMapper.writeValueAsString(VoucherCreationFailure.callback(existingVariables)),
+                            callbackURL);
+                } catch (JsonProcessingException e) {
+                    logger.error(e.getMessage());
+                }
             }
 
             client.newCompleteCommand(job.getKey()).variables(existingVariables).send().join();

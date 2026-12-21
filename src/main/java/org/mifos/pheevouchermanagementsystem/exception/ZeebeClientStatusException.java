@@ -9,7 +9,7 @@ public class ZeebeClientStatusException extends RuntimeException {
     }
 
     public ZeebeClientStatusException(String message, String id, Throwable cause) {
-        super(message);
+        super(message, cause);
         this.id = id;
     }
 }
