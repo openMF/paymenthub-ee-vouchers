@@ -16,6 +16,9 @@ public class AuthorizationRequest {
 
     private String payerIdentifier;
 
+    // the type payerIdentifier is read as; without it connector-ams-mifosx assumes its own default (PHEE-411)
+    private String payerIdentifierType;
+
     private String currency;
 
     private BigDecimal amount;
