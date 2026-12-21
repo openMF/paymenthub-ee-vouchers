@@ -53,10 +53,21 @@ payer:
 
 voucher:
   hostname: "https://vouchers.sandbox.mifos.io"
+account-lookup:
+  # Where account-mapper sends a payee lookup's answer: vouchers' Camel route PUT /accountLookup/Callback, served on
+  # the Camel port (5050). Blank: voucher.hostname + /accountLookup/Callback, right only where that host reaches the
+  # Camel port (PHEE-578).
+  callback-url: ""
 operations:
   hostname: "https://ops-bk.sandbox.mifos.io"
   endpoints:
     transfers: "/api/v1/transfers?size=1&page=0"
+    auth: "/oauth/token"
+  # The operations user the transfer status check logs in as (PHEE-578), with the OAuth client
+  # client-id / client-secret ("client", no secret). Blank: no login, for an operations API without auth.
+  # Set OPERATIONS_USERNAME and OPERATIONS_PASSWORD.
+  username: ""
+  password: ""
 
 mock_schema:
   # The batch authorizer: the payer bank's getAuthorization stand-in (mock-payment-schema). No default: the
@@ -80,8 +91,11 @@ management:
         enabled: true
 
 defaultPaymentModality: "01"
-maxRetry: 3
-thresholdDelay: "PT2S"
+# How long redeem-and-pay waits for its payment: checks, and the time between them. A payment through the switch
+# takes longer than a few seconds, and a redemption whose checks run out stays used with its outcome unknown
+# (PHEE-578), so the default covers three minutes.
+maxRetry: 18
+thresholdDelay: "PT10S"
 
 paymentAdvice: false
 

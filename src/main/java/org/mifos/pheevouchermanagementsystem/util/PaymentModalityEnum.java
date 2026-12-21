@@ -2,7 +2,10 @@ package org.mifos.pheevouchermanagementsystem.util;
 
 public enum PaymentModalityEnum {
 
-    ACCOUNT_ID("0"), MSISDN("1"), VOUCHER("2");
+    // The GovStack Payments BB codes (spec 7.1), as account-mapper stores and answers them: 00 bank account, 01 mobile
+    // money, 02 voucher, 03 digital wallet, 04 proxy. They were 0, 1 and 2, so no looked-up modality matched and the
+    // payee's identifier type was null (PHEE-578).
+    ACCOUNT_ID("00"), MSISDN("01"), VOUCHER("02"), WALLET_ID("03"), VIRTUAL_ADDRESS("04");
 
     private final String value;
 
